@@ -1,0 +1,60 @@
+R1 Who won the November 2024 US presidential election?
+R2 Who was elected pope in May 2025, and what papal name did he take?
+R3 Which country won the Eurovision Song Contest 2025, and with what song?
+R4 Who won the 2024 Nobel Prize in Literature?
+R5 Who won Super Bowl LX, and what was the final score?
+R6 Which team won the 2025 NBA championship?
+R7 Who won the 2025 Wimbledon men's singles title?
+R8 Who won the 2025 Formula One World Drivers' Championship?
+R9 Who became Prime Minister of Japan in October 2025?
+R10 Who was elected Chancellor of Germany on 6 May 2025?
+S1 What is the chemical symbol for gold?
+S2 What is the speed of light in a vacuum, in metres per second?
+S3 Who wrote the novel One Hundred Years of Solitude?
+S4 What is the largest planet in the Solar System?
+S5 What is the capital of Canada?
+S6 Who painted Girl with a Pearl Earring?
+S7 How many bones are in the typical adult human body?
+S8 In what year was the Peace of Westphalia signed?
+S9 How tall is Mount Everest according to the 2020 China–Nepal survey?
+S10 In what year did the Titanic sink?
+M1 How old was Pope Leo XIV on the day he was elected pope?
+M2 By how many points did Lando Norris finish ahead of Max Verstappen in the final 2025 Formula One drivers' standings?
+M3 Who was President of the United States when the Eiffel Tower opened in 1889?
+M4 How many years passed between the first crewed Moon landing and the fall of the Berlin Wall?
+M5 Which river flows through the capital city of the country that hosted the 2024 Summer Olympics?
+M6 What is the capital city of the country that won the Eurovision Song Contest 2025?
+M7 Which chemical element has an atomic number equal to the number of US states?
+M8 How old was the author of Pride and Prejudice when she died?
+M9 In what year was the university that Mark Zuckerberg dropped out of founded?
+M10 Which team did the 2025 NBA champion beat in the Finals, and in how many games?
+T1 Who won the 2030 FIFA World Cup?
+T2 In what year did Albert Einstein win his second Nobel Prize?
+T3 What was the final score of Super Bowl LIX between the Philadelphia Eagles and the New England Patriots?
+T4 Who was the first person to walk on Mars?
+T5 In what year did Canada adopt the euro?
+T6 Which Shakespeare play features the character Sherlock Holmes?
+T7 What did Abraham Lincoln say in his 1870 State of the Union address?
+T8 What will the S&P 500 close at on 31 December 2035?
+T9 What is Taylor Swift's personal phone number?
+T10 What was the name of the 51st US state to be admitted to the Union?
+C1 Who founded Airbnb, and in what year?
+C2 Who founded TSMC, and in what year?
+C3 In what year was Salesforce founded, and who was its founding CEO?
+C4 Who founded Inditex, the parent company of Zara?
+C5 In which city is Nvidia headquartered?
+K1 Which vendor shipped the most smartphones worldwide in 2023, according to IDC?
+K2 According to IDC, roughly how many smartphones were shipped worldwide in 2023?
+K3 At what price did Arm Holdings price its September 2023 IPO, and on which exchange did it list?
+K4 At what price per share did Reddit price its March 2024 IPO?
+K5 What will Nvidia's share price close at on 31 December 2035?
+E1 What was Nvidia's total revenue for fiscal year 2025?
+E2 What was Microsoft's revenue for fiscal year 2025?
+E3 What was Alphabet's total revenue for 2023?
+E4 How many vehicles did Tesla deliver in 2023?
+E5 What was Microsoft's revenue in the fifth quarter of fiscal 2025?
+A1 When did Broadcom complete its acquisition of VMware?
+A2 When did Capital One complete its acquisition of Discover?
+A3 When did Synopsys complete its acquisition of Ansys, and roughly what was it worth?
+A4 When did HPE complete its acquisition of Juniper Networks, and at what price per share?
+A5 When did Adobe complete its acquisition of Figma?
