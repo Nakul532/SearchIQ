@@ -8,6 +8,8 @@ appended to eval/results/*.jsonl after each call, and finished items are skipped
     python eval/searchiq_eval.py judge      # 80 judge verdicts (+ arm C once it exists)
     python eval/searchiq_eval.py arm_c      # arm C: SearchIQ v2 = B's answer + the agent's claim check
     python eval/searchiq_eval.py arm_d      # arm D: C, but flagged answers are rewritten (then judge again)
+    python eval/searchiq_eval.py arm_e      # arm E: 5 sources + the v3 check/rewrite (eval/arm_e.md)
+    python eval/searchiq_eval.py arm_f      # arm F: arm E with GPT-OSS 120B writing the answer
     python eval/searchiq_eval.py sample     # writes results/human_scores.csv (10 random)
     python eval/searchiq_eval.py agree      # judge-vs-human agreement
     python eval/searchiq_eval.py report     # eval/README.md results + eval/chart.svg
@@ -36,16 +38,28 @@ import search_agent as sa  # noqa: E402
 
 # EVAL_SET=business runs the 20-question business-research set (business_questions.jsonl)
 # into results_business/; the default is the locked 40-question set.
+# EVAL_SET=v3 runs the 160-question holdout set (questions_v3.jsonl) into results_v3/.
 EVAL_SET = os.environ.get("EVAL_SET", "core")
 _BUSINESS = EVAL_SET == "business"
+_V3 = EVAL_SET == "v3"
 RESULTS = os.environ.get("EVAL_RESULTS_DIR") or os.path.join(
-    HERE, "results_business" if _BUSINESS else "results")  # override for dry runs
-QUESTIONS = os.path.join(HERE, "business_questions.jsonl" if _BUSINESS else "questions.jsonl")
+    HERE, {"business": "results_business", "v3": "results_v3"}.get(EVAL_SET, "results"))  # override for dry runs
+QUESTIONS = os.path.join(HERE, {"business": "business_questions.jsonl", "v3": "questions_v3.jsonl"}.get(
+    EVAL_SET, "questions.jsonl"))
 ANSWERS = os.path.join(RESULTS, "answers.jsonl")
 SEARCHES = os.path.join(RESULTS, "searches.jsonl")
 JUDGE = os.path.join(RESULTS, "judge.jsonl")
 ARM_C = os.path.join(RESULTS, "arm_c.jsonl")
 ARM_D = os.path.join(RESULTS, "arm_d.jsonl")
+ARM_E = os.path.join(RESULTS, "arm_e.jsonl")
+ARM_F = os.path.join(RESULTS, "arm_f.jsonl")
+# Arms E/F answer from 5 results. On v3 there is ONE Tavily search per question
+# (5 results, cached in searches.jsonl); arms B/C/D read its top 3, exactly as
+# the 3-result app would. On the old sets (already searched with 3 results, two
+# weeks earlier), E/F search again into searches_e.jsonl.
+E_SOURCES = 5
+SEARCH_RESULTS = E_SOURCES if _V3 else sa.MAX_SOURCES
+SEARCHES_E = SEARCHES if _V3 else os.path.join(RESULTS, "searches_e.jsonl")
 BUDGET = os.path.join(RESULTS, "budget.json")
 HUMAN = os.path.join(RESULTS, "human_scores.csv")
 
@@ -60,11 +74,13 @@ BACKEND = os.environ.get("EVAL_BACKEND", "groq")
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 PRICES = {"openai/gpt-oss-20b": (0.075, 0.30), "openai/gpt-oss-120b": (0.15, 0.60)}
 GROUPS = (["companies", "markets", "earnings", "acquisitions", "trick", "postcutoff"] if _BUSINESS
+          else ["companies", "earnings", "deals", "markets", "recent", "trick", "stable", "postcutoff"] if _V3
           else ["recent", "stable", "multistep", "trick"])
 GROUP_NAMES = {"companies": "Companies", "markets": "Markets", "earnings": "Earnings",
                "acquisitions": "Acquisitions", "postcutoff": "† Post-cutoff",
                "recent": "Recent events", "stable": "Stable facts (control)",
-               "multistep": "Multi-step", "trick": "Trick / unanswerable"}
+               "multistep": "Multi-step", "trick": "Trick / unanswerable",
+               "deals": "Deals & acquisitions"}
 
 # --------------------------------------------------------------------------- #
 # Prompts (LOCKED — part of the committed rubric)
@@ -116,12 +132,14 @@ def in_group(q: dict, g: str) -> bool:
 
 
 def judge_user(q: dict, arm: str, answer: str, results: list[dict]) -> str:
+    n = E_SOURCES if arm in ("E", "F") else sa.MAX_SOURCES
+    results = results[:n]
     refs = "\n\n".join(f"[{i}] {r.get('title')} — {r.get('url')}\n{r.get('content')}"
                        for i, r in enumerate(results, 1)) or "(none)"
     return (f"QUESTION GROUP: {q['group']}{' (TRICK question)' if is_trick(q) else ''}\n"
             f"QUESTION: {q['question']}\n"
             f"ANSWER KEY: {q['answer_key']}\nGRADING NOTES: {q['grading_notes']}\n"
-            f"ANSWER HAD SOURCES: {'yes (numbered [1]-[3], same as the reference snippets)' if arm in ('B', 'C', 'D') else 'no'}\n\n"
+            f"ANSWER HAD SOURCES: {f'yes (numbered [1]-[{n}], same as the reference snippets)' if arm in ('B', 'C', 'D', 'E', 'F') else 'no'}\n\n"
             f"REFERENCE SNIPPETS:\n{refs}\n\nANSWER TO GRADE:\n{answer}")
 
 
@@ -250,7 +268,7 @@ def cmd_answer() -> None:
         # One Tavily search per question, cached forever (exactly 40 credits).
         if q["id"] not in searches:
             t0 = time.perf_counter()
-            results = providers.search(q["question"], max_results=sa.MAX_SOURCES)
+            results = providers.search(q["question"], max_results=SEARCH_RESULTS)
             row = {"id": q["id"], "results": results, "search_secs": round(time.perf_counter() - t0, 3),
                    "searched_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
             append_jsonl(SEARCHES, row)
@@ -274,7 +292,7 @@ def cmd_answer() -> None:
                 "backend": "openrouter→groq" if BACKEND == "openrouter" else "groq",
             })
             print(f"{q['id']}/{arm}: {secs:.1f}s, {usage.get('total_tokens')} tok", flush=True)
-    print("All 80 answers done.")
+    print("All A/B answers done.")
 
 
 # --------------------------------------------------------------------------- #
@@ -381,6 +399,91 @@ def cmd_arm_d() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Step 1d: arms E and F — the v3 pipeline (locked in eval/arm_e.md)
+# --------------------------------------------------------------------------- #
+# Arm E regenerates the answer: the same locked B prompt and answer model, but
+# from the top 5 search results, then agent.check_answers(version="e") and, if
+# that flags something (agent.needs_revision), agent.revise_flagged() + re-check.
+# Its text is the final answer + its check note, exactly what a v3 user would see.
+# Arm F is identical except GPT-OSS 120B writes the first draft; the check and
+# rewrite stay on the 20B model, so F isolates the answer model.
+def _format_results_e(results: list[dict]) -> str:
+    if not results:
+        return "(no search results were returned)"
+    blocks = []
+    for i, r in enumerate(results[:E_SOURCES], 1):
+        date = f" — published {r['published_date']}" if r.get("published_date") else ""
+        blocks.append(f"[{i}] {r.get('title') or r.get('url')}{date}\n{r.get('url')}\n{r.get('content') or ''}")
+    return "\n\n".join(blocks)
+
+
+def _run_v3_arm(arm: str, answer_model: str, out_path: str) -> None:
+    os.makedirs(RESULTS, exist_ok=True)
+    searches = {r["id"]: r for r in load_jsonl(SEARCHES_E)}
+    done = {r["id"] for r in load_jsonl(out_path)}
+    run_date = _today()
+    for q in questions():
+        if q["id"] in done:
+            continue
+        if q["id"] not in searches:
+            if _V3:
+                print(f"{q['id']}: run `answer` first (it makes the one shared search).")
+                return
+            t0 = time.perf_counter()
+            results = providers.search(q["question"], max_results=E_SOURCES)
+            row = {"id": q["id"], "results": results, "search_secs": round(time.perf_counter() - t0, 3),
+                   "searched_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+            append_jsonl(SEARCHES_E, row)
+            searches[q["id"]] = row
+        s = searches[q["id"]]
+        user = f"Today's date: {run_date}\n\nWeb search results:\n\n{_format_results_e(s['results'])}\n\nQuestion: {q['question']}"
+        draft, d_usage, d_secs = call(answer_model, _B_SYSTEM, user, max_tokens=1400, effort="low")
+        spent: list[tuple[dict, float]] = []
+
+        def llm(system, u, max_tokens, effort):
+            text, usage, secs = call(ANSWER_MODEL, system, u, max_tokens=max_tokens, effort=effort)
+            spent.append((usage, secs))
+            return text
+
+        first = None
+        for _ in range(2):
+            first = agent.check_answers(q["question"], s["results"], {"B": draft}, llm=llm,
+                                        n_sources=E_SOURCES, version="e", today=run_date)
+            if first:
+                break
+        final, check, reasons = draft, first, []
+        if first and agent.needs_revision(first, "B"):
+            check, revs = agent.revise_flagged(q["question"], s["results"], {"B": draft}, first, llm=llm,
+                                               n_sources=E_SOURCES, today=run_date)
+            if "B" in revs:
+                final, reasons = revs["B"]["answer"], revs["B"]["reasons"]
+        note = agent.render_note(check, "B", reasons or None) if check else ""
+        c_usage = {k: sum(u.get(k, 0) for u, _ in spent) for k in ("prompt_tokens", "completion_tokens", "total_tokens")}
+        append_jsonl(out_path, {
+            "id": q["id"], "group": q["group"], "arm": arm, "model": answer_model, "check_model": ANSWER_MODEL,
+            "answer": final + ("\n\n" + note if note else ""), "draft": draft,
+            "check": check, "first_check": first, "revised": bool(reasons), "revision_reasons": reasons,
+            "sources": [{"url": r.get("url"), "title": r.get("title") or r.get("url")} for r in s["results"][:E_SOURCES]],
+            "usage": d_usage, "check_usage": c_usage,
+            "latency_s": round(s.get("search_secs", 0) + d_secs + sum(t for _, t in spent), 3),
+            "cost_usd": round(cost(answer_model, d_usage) + cost(ANSWER_MODEL, c_usage), 7),
+            "tavily_credits": 1, "run_date": run_date,
+            "backend": "openrouter→groq" if BACKEND == "openrouter" else "groq",
+        })
+        lvl = check["sides"]["B"]["confidence"]["level"] if check else "no check"
+        print(f"{q['id']}/{arm}: {'rewritten' if reasons else 'unchanged'}, {lvl}", flush=True)
+    print(f"Arm {arm} done.")
+
+
+def cmd_arm_e() -> None:
+    _run_v3_arm("E", ANSWER_MODEL, ARM_E)
+
+
+def cmd_arm_f() -> None:
+    _run_v3_arm("F", JUDGE_MODEL, ARM_F)
+
+
+# --------------------------------------------------------------------------- #
 # Step 2: judge
 # --------------------------------------------------------------------------- #
 def parse_verdict(text: str) -> dict:
@@ -397,7 +500,8 @@ def cmd_judge() -> None:
     qs = {q["id"]: q for q in questions()}
     searches = {r["id"]: r for r in load_jsonl(SEARCHES)}
     done = {(r["id"], r["arm"]) for r in load_jsonl(JUDGE)}
-    answers = load_jsonl(ANSWERS) + load_jsonl(ARM_C) + load_jsonl(ARM_D)
+    answers = load_jsonl(ANSWERS) + load_jsonl(ARM_C) + load_jsonl(ARM_D) + load_jsonl(ARM_E) + load_jsonl(ARM_F)
+    searches_e = {r["id"]: r for r in load_jsonl(SEARCHES_E)}
     for a in answers:
         if (a["id"], a["arm"]) in done:
             continue
@@ -411,7 +515,8 @@ def cmd_judge() -> None:
                 append_jsonl(JUDGE, {**cv, "arm": "D", "inherited_from": "C"})
                 print(f"{a['id']}/D: inherited C{cv['correctness']} G{cv['groundedness']}", flush=True)
             continue
-        user = judge_user(q, a["arm"], a["answer"], searches[a["id"]]["results"])
+        src = searches_e if a["arm"] in ("E", "F") else searches
+        user = judge_user(q, a["arm"], a["answer"], src[a["id"]]["results"])
         for attempt in range(2):
             text, usage, _ = call(JUDGE_MODEL, JUDGE_SYSTEM, user, max_tokens=1500, effort="medium")
             try:
@@ -503,10 +608,11 @@ def cmd_agree() -> None:
 # Step 4: report
 # --------------------------------------------------------------------------- #
 def summarize() -> dict:
-    answers = {(r["id"], r["arm"]): r for r in load_jsonl(ANSWERS) + load_jsonl(ARM_C) + load_jsonl(ARM_D)}
+    answers = {(r["id"], r["arm"]): r for r in load_jsonl(ANSWERS) + load_jsonl(ARM_C) + load_jsonl(ARM_D)
+               + load_jsonl(ARM_E) + load_jsonl(ARM_F)}
     judge = {(r["id"], r["arm"]): r for r in load_jsonl(JUDGE)}
     qs = {q["id"]: q for q in questions()}
-    arms = [a for a in ("A", "B", "C", "D") if any(k[1] == a for k in answers)]
+    arms = [a for a in ("A", "B", "C", "D", "E", "F") if any(k[1] == a for k in answers)]
     out = {}
     for g in GROUPS + ["all"]:
         for arm in arms:
@@ -537,7 +643,7 @@ def calibration() -> dict:
     rewritten D answer, the re-check's label)."""
     judge = {(r["id"], r["arm"]): r for r in load_jsonl(JUDGE)}
     out = {}
-    for arm, path in (("C", ARM_C), ("D", ARM_D)):
+    for arm, path in (("C", ARM_C), ("D", ARM_D), ("E", ARM_E), ("F", ARM_F)):
         rows = load_jsonl(path)
         if not rows:
             continue
@@ -655,14 +761,15 @@ def cmd_report() -> None:
 
 
 if __name__ == "__main__":
-    cmds = {"answer": cmd_answer, "arm_c": cmd_arm_c, "arm_d": cmd_arm_d, "judge": cmd_judge, "sample": cmd_sample,
+    cmds = {"answer": cmd_answer, "arm_c": cmd_arm_c, "arm_d": cmd_arm_d, "arm_e": cmd_arm_e, "arm_f": cmd_arm_f,
+            "judge": cmd_judge, "sample": cmd_sample,
             "agree": cmd_agree, "report": cmd_report}
     if len(sys.argv) != 2 or sys.argv[1] not in cmds:
         print(__doc__)
         raise SystemExit(2)
     if BACKEND == "openrouter" and not os.environ.get("OPENROUTER_API_KEY"):
         raise SystemExit("EVAL_BACKEND=openrouter needs OPENROUTER_API_KEY in .env.")
-    if BACKEND != "openrouter" and sys.argv[1] in ("answer", "arm_c", "arm_d", "judge") and not (os.environ.get("GROQ_API_KEY") and
+    if BACKEND != "openrouter" and sys.argv[1] in ("answer", "arm_c", "arm_d", "arm_e", "arm_f", "judge") and not (os.environ.get("GROQ_API_KEY") and
                                                     (os.environ.get("TAVILY_API_KEY") or sys.argv[1] == "judge")):
         if not providers.fake_mode():
             raise SystemExit("Set GROQ_API_KEY and TAVILY_API_KEY in .env first.")

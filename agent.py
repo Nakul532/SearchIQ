@@ -146,7 +146,8 @@ def parse(text: str) -> dict:
 
 
 def check_answers(question: str, results: list[dict], answers: dict[str, str],
-                  llm=None, n_sources: int = 3, revised: tuple = ()) -> dict | None:
+                  llm=None, n_sources: int = 3, revised: tuple = (), version: str = "d",
+                  today: str | None = None) -> dict | None:
     """Run the check; returns the normalized check dict, or None on any failure.
 
     ``llm(system, user, max_tokens, effort) -> text`` defaults to the live app's
@@ -157,11 +158,16 @@ def check_answers(question: str, results: list[dict], answers: dict[str, str],
         return None
     llm = llm or _default_llm
     user = check_user_prompt(question, results, answers, n_sources)
+    if version == "e":
+        user = f"Today's date: {today or _today()}\n\n{user}"
     try:
-        raw = parse(llm(CHECK_SYSTEM, user, 1800, "low"))
+        raw = parse(llm(CHECK_SYSTEM_E if version == "e" else CHECK_SYSTEM, user, 2200 if version == "e" else 1800, "low"))
     except (providers.ProviderLimit, providers.ProviderError, ValueError, json.JSONDecodeError):
         return None
-    return normalize(raw, sorted(answers), min(n_sources, len(results or [])), revised=revised)
+    n = min(n_sources, len(results or []))
+    if version == "e":
+        return normalize_e(raw, sorted(answers), n, revised=revised)
+    return normalize(raw, sorted(answers), n, revised=revised)
 
 
 # --------------------------------------------------------------------------- #
@@ -182,11 +188,15 @@ def needs_revision(check: dict | None, side: str) -> bool:
     """Rewrite when the premise is flagged or any claim is contradicted."""
     if not check or side not in check.get("sides", {}):
         return False
+    if check.get("version") == "e":
+        return _needs_revision_e(check, side)
     return (not check["premise"]["ok"]) or any(
         c["status"] == "contradicted" for c in check["sides"][side]["claims"])
 
 
 def revision_reasons(check: dict, side: str) -> list[str]:
+    if check.get("version") == "e":
+        return _revision_reasons_e(check, side)
     out = []
     if not check["premise"]["ok"]:
         out.append("Corrected the question's premise" + (f": {check['premise']['note']}" if check["premise"]["note"] else ""))
@@ -202,38 +212,45 @@ def _check_for_editor(check: dict, side: str) -> str:
         refs = ",".join(str(i) for i in c["sources"])
         lines.append(f"- {c['status'].upper()}{' [' + refs + ']' if refs else ''}: {c['text']}"
                      + (f" ({c['note']})" if c["note"] else ""))
+    for m in check["sides"][side].get("missing", []):
+        refs = ",".join(str(i) for i in m["sources"])
+        lines.append(f"- MISSING{' [' + refs + ']' if refs else ''}: the draft doesn't answer: {m['part']}"
+                     + ("" if m["in_sources"] else " (not in the sources either)"))
     return "\n".join(lines)
 
 
 def revise_answer(question: str, results: list[dict], answer: str, check: dict, side: str,
                   llm=None, n_sources: int = 3) -> str | None:
+    # The editor prompt follows the check's version (arm E checks carry version="e").
     """Rewrite one draft per the check; None on failure (keep the original)."""
     llm = llm or _default_llm
     user = (f"Question: {question}\n\nSearch results:\n\n{_format_results(results, n_sources)}\n\n"
             f"=== Draft ===\n{answer[:2500]}\n\n=== Fact check of the draft ===\n{_check_for_editor(check, side)}")
     try:
-        text = (llm(REVISE_SYSTEM, user, 1600, "low") or "").strip()
+        system = REVISE_SYSTEM_E if check.get("version") == "e" else REVISE_SYSTEM
+        text = (llm(system, user, 1600, "low") or "").strip()
     except (providers.ProviderLimit, providers.ProviderError):
         return None
     return text or None
 
 
 def check_and_revise(question: str, results: list[dict], answers: dict[str, str],
-                     llm=None, n_sources: int = 3) -> tuple[dict | None, dict[str, dict]]:
+                     llm=None, n_sources: int = 3, version: str = "d",
+                     today: str | None = None) -> tuple[dict | None, dict[str, dict]]:
     """Check, rewrite flagged drafts, re-check the rewrites.
 
     Returns (check, revisions). ``check`` describes the answers as finally shown
     (rewritten sides re-checked, their confidence no longer capped by the premise
     flag because the rewrite addresses it). ``revisions`` maps side →
     {answer, original, reasons}."""
-    check = check_answers(question, results, answers, llm=llm, n_sources=n_sources)
+    check = check_answers(question, results, answers, llm=llm, n_sources=n_sources, version=version, today=today)
     if not check:
         return None, {}
-    return revise_flagged(question, results, answers, check, llm=llm, n_sources=n_sources)
+    return revise_flagged(question, results, answers, check, llm=llm, n_sources=n_sources, today=today)
 
 
 def revise_flagged(question: str, results: list[dict], answers: dict[str, str], check: dict,
-                   llm=None, n_sources: int = 3) -> tuple[dict, dict[str, dict]]:
+                   llm=None, n_sources: int = 3, today: str | None = None) -> tuple[dict, dict[str, dict]]:
     """The rewrite half of check_and_revise, given the first check."""
     import copy
     check = copy.deepcopy(check)
@@ -246,13 +263,16 @@ def revise_flagged(question: str, results: list[dict], answers: dict[str, str], 
                                    "reasons": revision_reasons(check, side)}
     if revisions:
         recheck = check_answers(question, results, {s: r["answer"] for s, r in revisions.items()},
-                                llm=llm, n_sources=n_sources, revised=tuple(revisions))
+                                llm=llm, n_sources=n_sources, revised=tuple(revisions),
+                                version=check.get("version", "d"), today=today)
         if recheck:
             for s in revisions:
                 check["sides"][s] = recheck["sides"][s]
         else:  # re-check failed: show the rewrite with an honest "none" label
             for s in revisions:
                 check["sides"][s] = {"claims": [], "confidence": confidence([], True)}
+                if check.get("version") == "e":
+                    check["sides"][s]["missing"] = []
         check["revised"] = sorted(revisions)
     return check, revisions
 
@@ -269,7 +289,12 @@ def render_note(check: dict, side: str, reasons: list[str] | None = None) -> str
         lines.append("✎ **Rewritten by SearchIQ's check:** " + "; ".join(reasons))
     elif not check["premise"]["ok"]:
         lines.append(f"⚠ **Check the question's premise:** {check['premise']['note']}")
+    e = check.get("version") == "e"
+    if not reasons and e and not check["premise"]["ok"] and side in check["premise"].get("addressed_by", []):
+        lines = []  # the draft already corrects the premise: no warning needed
     label = {"high": "High", "medium": "Medium", "low": "Low", "none": "No checkable claims"}[conf["level"]]
+    if e and conf["level"] == "low":
+        label = "Low (verify before relying on it)"
     head = f"**SearchIQ check — confidence: {label}**"
     if conf["total"]:
         head += f" ({conf['backed']}/{conf['total']} claims backed by the sources)"
@@ -282,4 +307,108 @@ def render_note(check: dict, side: str, reasons: list[str] | None = None) -> str
             lines.append(f"- ✗ Contradicted {refs}: {c['text']}" + (f" — {c['note']}" if c["note"] else ""))
         else:
             lines.append(f"- ⚠ Double-check (not in the sources): {c['text']}")
+    for m in s.get("missing", []):
+        lines.append(f"- ◌ Not answered: {m['part']}" + ("" if m["in_sources"] else " (not in the sources)"))
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# Arm E (v3 check): forecasts aren't facts, missing details, a working MEDIUM.
+# Selected with version="e"; arm D's prompts and rules above are unchanged.
+# --------------------------------------------------------------------------- #
+def _today() -> str:
+    import datetime as _dt
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
+
+
+CHECK_SYSTEM_E = """You are SearchIQ's fact checker for business research. You receive today's date, a user's question, numbered web search results, and one or two draft answers (A and B). Check the drafts ONLY against the numbered search results — not against your own knowledge.
+
+1. PREMISE. Does the question assume something false (an event that has not happened, a wrong fact, an impossible quantity)? Set premise.ok=false ONLY if the search results or basic logic show the assumption is false; explain in premise.note in one sentence. A question asking for the actual value or outcome of something that has not happened yet as of today's date (a future price, result, winner or figure) also has premise.ok=false: the note says it can't be known yet. Otherwise ok=true and note="". In premise.addressed_by, list the drafts that already reject the false premise or say the answer can't be known (empty if ok=true).
+2. CLAIMS. For each draft, list its key factual claims (names, numbers, dates, outcomes) — at most 6 per draft, most important first, each restated in under 20 words. Label each:
+   - "backed": a numbered result states it as fact; give those numbers in "sources".
+   - "contradicted": a numbered result states otherwise as fact; give the numbers and say what it says in "note".
+   - "unsupported": no result states it either way.
+   FORECASTS ARE NOT FACTS. A forecast, projection, price target, analyst estimate or prediction in a result is not evidence of an outcome. It never backs a claim that the outcome happened or will happen, and it never contradicts a draft that says the outcome isn't known yet. A draft that presents a forecast as the answer gets that claim labelled "unsupported" (note: "a forecast, not a fact"); a draft that clearly attributes a forecast ("analysts at X expect…") is "backed" only for the attribution.
+   A draft that only declines or says it doesn't know has no claims.
+3. MISSING. For each draft, list each part of the question it does not answer (e.g. the question asks for a name and a year and the draft gives only the name) — at most 3, each in under 12 words. For each, set "in_sources": true and give the numbers if a numbered result contains that part, else false. Empty if every part is answered, or if the premise is false.
+4. DISAGREEMENTS. Facts on which A and B state different things (not just different detail). For each: the topic, what A says, what B says, and which side the results support ("A", "B", "both" or "neither") with source numbers. Empty if they agree or only one draft is given.
+
+Reply with ONLY this JSON, no prose:
+{"premise":{"ok":true,"note":"","addressed_by":[]},"claims":[{"side":"A","text":"...","status":"backed","sources":[1],"note":""}],"missing":[{"side":"A","part":"...","in_sources":true,"sources":[2]}],"disagreements":[{"topic":"...","A":"...","B":"...","supported":"B","sources":[2]}]}"""
+
+MAX_MISSING_PER_SIDE = 3
+
+REVISE_SYSTEM_E = """You are SearchIQ's editor for business research. You receive a question, numbered web search results, a draft answer, and a fact check of that draft. Rewrite the draft so an executive can rely on it:
+
+1. If the check says the question's premise is false, open by correcting the premise in one plain sentence, and do not answer as if it were true. If the question asks for a future value or outcome, say plainly that it can't be known yet. If the results give the real facts, state them with citations.
+2. Remove every claim the check marked CONTRADICTED, or replace it with what the cited result actually says, citing [n].
+3. Keep claims marked BACKED, with their citations.
+4. Keep a claim marked UNSUPPORTED only if the answer needs it, and mark it "(not confirmed by the sources)".
+5. For each part marked MISSING with source numbers, add the answer from those results, citing [n]. For a MISSING part not in the sources, say in one short sentence that the sources don't give it.
+6. Never present a forecast, projection, price target or estimate as the answer or as a fact. If you mention one, attribute it ("X forecasts…", citing [n]) and say it is a forecast.
+7. Add no facts that are not in the numbered results. Keep the draft's style and roughly its length.
+
+Reply with ONLY the rewritten answer."""
+
+
+def confidence_e(claims: list[dict], premise_ok: bool, missing: list[dict]) -> dict:
+    """Arm E label. HIGH needs >=80% backed AND nothing missing; MEDIUM is
+    50-80% backed, or HIGH-level backing with part of the question unanswered;
+    LOW is anything contradicted, an uncorrected false premise, or <50% backed."""
+    base = confidence(claims, premise_ok)
+    n, backed = base["total"], base["backed"]
+    level = base["level"]
+    if level == "high" and missing:
+        level = "medium"
+    elif level == "none" and missing and premise_ok:
+        level = "low"  # answered nothing checkable, and left parts of the question open
+    return {**base, "level": level, "missing": len(missing)}
+
+
+def normalize_e(raw: dict, sides: list[str], n_sources: int, revised: tuple = ()) -> dict:
+    out = normalize(raw, sides, n_sources, revised=())
+    prem = raw.get("premise") if isinstance(raw.get("premise"), dict) else {}
+    addressed = [] if out["premise"]["ok"] else sorted(
+        {str(x).upper() for x in (prem.get("addressed_by") or []) if str(x).upper() in sides})
+    out["premise"]["addressed_by"] = addressed
+    missing: dict[str, list[dict]] = {s: [] for s in sides}
+    if out["premise"]["ok"]:
+        for m in raw.get("missing") or []:
+            if not isinstance(m, dict):
+                continue
+            side = str(m.get("side", "")).upper()
+            if side not in missing or not _s(m.get("part")) or len(missing[side]) >= MAX_MISSING_PER_SIDE:
+                continue
+            srcs = _ints(m.get("sources"), n_sources)
+            missing[side].append({"part": _s(m.get("part"), 120), "in_sources": bool(m.get("in_sources")) and bool(srcs),
+                                  "sources": srcs})
+    for s in sides:
+        side = out["sides"][s]
+        side["missing"] = missing[s]
+        premise_ok = out["premise"]["ok"] or s in revised or s in addressed
+        side["confidence"] = confidence_e(side["claims"], premise_ok, missing[s])
+    out["version"] = "e"
+    return out
+
+
+def _needs_revision_e(check: dict, side: str) -> bool:
+    """Rewrite when the premise is false and the draft doesn't already say so,
+    any claim is contradicted, or a missing part is in the sources."""
+    s = check["sides"][side]
+    if not check["premise"]["ok"] and side not in check["premise"].get("addressed_by", []):
+        return True
+    return (any(c["status"] == "contradicted" for c in s["claims"])
+            or any(m["in_sources"] for m in s.get("missing", [])))
+
+
+def _revision_reasons_e(check: dict, side: str) -> list[str]:
+    out = []
+    if not check["premise"]["ok"] and side not in check["premise"].get("addressed_by", []):
+        out.append("Corrected the question's premise" + (f": {check['premise']['note']}" if check["premise"]["note"] else ""))
+    for c in check["sides"][side]["claims"]:
+        if c["status"] == "contradicted":
+            out.append(f"Removed or corrected a claim the sources contradict: {c['text']}")
+    for m in check["sides"][side].get("missing", []):
+        if m["in_sources"]:
+            out.append(f"Added a missing detail from the sources: {m['part']}")
+    return out
